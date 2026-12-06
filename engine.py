@@ -20,6 +20,25 @@ TARGET_FIELDS = [
 
 CELL_COORD_RE = re.compile(r"^([A-Za-z]{1,3})(\d+)$")
 
+PGS_SERIE_PATTERN = re.compile(
+    r"(?:PGS\s+Milano\s*-\s*CALENDARIO\s+)?([A-Za-z]+\d+[A-Za-z]*)(?:\s+\d+)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _extract_pgs_serie_code(val):
+    """Estrae ad esempio 'U17F' o 'U11' da 'PGS Milano - CALENDARIO U17F 9'."""
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    m = PGS_SERIE_PATTERN.search(s)
+    if m:
+        return m.group(1).upper()
+    return s
+
+
 DATE_FORMATS = (
     "%d/%m/%Y",
     "%d-%m-%Y",
@@ -351,13 +370,17 @@ def _write_records_to_sheet(
     output_columns_cfg: dict,
     output_header_row: int,
     output_start_row: int,
+    extract_pgs_serie: bool = False,
 ) -> None:
     out_col_map = _resolve_output_columns(ws_out, output_columns_cfg, output_header_row)
     if not out_col_map:
         raise ValueError("Nessuna colonna di output configurata per il file complessivo.")
 
+    used_cols = sorted(set(out_col_map.values()))
+    max_col_to_clean = max(max(used_cols), ws_out.max_column)
+
     for r in range(output_start_row, ws_out.max_row + 1):
-        for c in range(1, ws_out.max_column + 1):
+        for c in range(1, max_col_to_clean + 1):
             ws_out.cell(row=r, column=c).value = None
 
     for idx, rec in enumerate(records):
@@ -376,6 +399,8 @@ def _write_records_to_sheet(
                 cell.value = parsed_time
                 if isinstance(parsed_time, time):
                     cell.number_format = "HH:MM"
+            elif field == "Serie" and extract_pgs_serie and rec.get("Tipo") == "PGS":
+                cell.value = _extract_pgs_serie_code(raw_val)
             else:
                 cell.value = raw_val
 
@@ -412,7 +437,6 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     wb_out = openpyxl.load_workbook(template_path)
     base_ws = wb_out[total_sheet_name] if total_sheet_name in wb_out.sheetnames else wb_out.active
 
-    # Se il foglio attivo iniziale non ha il nome del foglio totale e quest'ultimo non esiste, rinominalo
     if total_sheet_name not in wb_out.sheetnames:
         base_ws.title = total_sheet_name
 
@@ -420,9 +444,30 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     ws_pgs = _get_or_create_target_sheet(wb_out, pgs_sheet_name, base_ws)
     ws_fipav = _get_or_create_target_sheet(wb_out, fipav_sheet_name, base_ws)
 
-    _write_records_to_sheet(ws_total, all_records, output_columns_cfg, output_header_row, output_start_row)
-    _write_records_to_sheet(ws_pgs, pgs_records, output_columns_cfg, output_header_row, output_start_row)
-    _write_records_to_sheet(ws_fipav, fipav_records, output_columns_cfg, output_header_row, output_start_row)
+    _write_records_to_sheet(
+        ws_total,
+        all_records,
+        output_columns_cfg,
+        output_header_row,
+        output_start_row,
+        extract_pgs_serie=True,
+    )
+    _write_records_to_sheet(
+        ws_pgs,
+        pgs_records,
+        output_columns_cfg,
+        output_header_row,
+        output_start_row,
+        extract_pgs_serie=False,
+    )
+    _write_records_to_sheet(
+        ws_fipav,
+        fipav_records,
+        output_columns_cfg,
+        output_header_row,
+        output_start_row,
+        extract_pgs_serie=False,
+    )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb_out.save(output_path)
