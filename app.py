@@ -103,7 +103,7 @@ class GareMergerApp(tk.Tk):
         frm_top = ttk.Frame(parent)
         frm_top.pack(fill="x", padx=8, pady=6)
 
-        ttk.Label(frm_top, text="Cartella Excel:").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Label(frm_top, text="Cartella (.xlsx / .csv):").grid(row=0, column=0, sticky="w", pady=3)
         ttk.Entry(frm_top, textvariable=vars_dict["folder_path"], width=50).grid(row=0, column=1, padx=4)
         ttk.Button(
             frm_top,
@@ -111,7 +111,7 @@ class GareMergerApp(tk.Tk):
             command=lambda g=group_name: self._browse_folder(g),
         ).grid(row=0, column=2, padx=4)
 
-        ttk.Label(frm_top, text="Nome foglio (opz.):").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(frm_top, text="Nome foglio (.xlsx, opz.):").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Entry(frm_top, textvariable=vars_dict["sheet_name"], width=22).grid(row=1, column=1, sticky="w", padx=4)
 
         frm_rows = ttk.Frame(frm_top)

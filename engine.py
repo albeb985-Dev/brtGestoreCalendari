@@ -1,3 +1,4 @@
+import csv
 import json
 import re
 from pathlib import Path
@@ -62,7 +63,6 @@ def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -
         if not spec:
             continue
 
-        # Se è solo lettere (es. "A", "B", "AA") e non coincide con un'intestazione, trattala come colonna Excel
         if spec.isalpha() and len(spec) <= 3 and spec.lower() not in header_lookup:
             resolved[field] = column_index_from_string(spec.upper())
         elif spec.lower() in header_lookup:
@@ -78,11 +78,103 @@ def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -
     return resolved
 
 
-def _read_cell_constant(ws, coord_str: str):
-    row_idx, col_idx = coordinate_to_tuple(coord_str.upper())
-    if row_idx > ws.max_row or col_idx > ws.max_column:
+def _read_csv_grid(file_path: Path) -> list[list]:
+    """Legge un CSV gestendo codifiche italiane/Windows e delimitatori (; , \t)."""
+    encodings = ("utf-8-sig", "cp1252", "latin-1")
+    raw_text = None
+    for enc in encodings:
+        try:
+            raw_text = file_path.read_text(encoding=enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if raw_text is None:
+        raw_text = file_path.read_text(encoding="utf-8", errors="replace")
+
+    sample = "\n".join(raw_text.splitlines()[:10])
+    delimiter = ";" if sample.count(";") >= sample.count(",") else ","
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=";,|\t")
+        delimiter = dialect.delimiter
+    except csv.Error:
+        pass
+
+    reader = csv.reader(raw_text.splitlines(), delimiter=delimiter)
+    return [row for row in reader]
+
+
+def _grid_cell(grid: list[list], row_1_based: int, col_1_based: int):
+    if row_1_based < 1 or row_1_based > len(grid):
         return None
-    return _clean_value(ws.cell(row=row_idx, column=col_idx).value)
+    row = grid[row_1_based - 1]
+    if col_1_based < 1 or col_1_based > len(row):
+        return None
+    return row[col_1_based - 1]
+
+
+def _extract_from_grid(
+    grid: list[list],
+    max_cols: int,
+    group_name: str,
+    header_row: int,
+    data_start_row: int,
+    col_mapping: dict,
+    log_fn,
+    file_name: str,
+) -> list[dict]:
+    header_lookup = {}
+    if 1 <= header_row <= len(grid):
+        for c_idx in range(1, max_cols + 1):
+            raw = _grid_cell(grid, header_row, c_idx)
+            if raw is not None:
+                key = str(raw).strip().lower()
+                if key and key not in header_lookup:
+                    header_lookup[key] = c_idx
+
+    fixed_values = {}
+    row_col_indices = {}
+
+    for field in TARGET_FIELDS:
+        if field == "Tipo":
+            continue
+        spec = str(col_mapping.get(field) or "").strip()
+        if not spec:
+            continue
+
+        if CELL_COORD_RE.match(spec):
+            r_idx, c_idx = coordinate_to_tuple(spec.upper())
+            fixed_values[field] = _clean_value(_grid_cell(grid, r_idx, c_idx))
+        elif spec.isalpha() and len(spec) <= 3 and spec.lower() not in header_lookup:
+            row_col_indices[field] = column_index_from_string(spec.upper())
+        elif spec.lower() in header_lookup:
+            row_col_indices[field] = header_lookup[spec.lower()]
+        elif spec.isalpha() and len(spec) <= 3:
+            row_col_indices[field] = column_index_from_string(spec.upper())
+        else:
+            log_fn(
+                f"[{group_name}] {file_name}: campo '{field}' ('{spec}') non trovato -> lasciato vuoto."
+            )
+
+    rows_out = []
+    for r in range(data_start_row, len(grid) + 1):
+        record = {field: None for field in TARGET_FIELDS}
+        record["Tipo"] = group_name
+
+        for field, fval in fixed_values.items():
+            record[field] = fval
+
+        has_row_data = False
+        for field, c_idx in row_col_indices.items():
+            if c_idx <= max_cols:
+                val = _clean_value(_grid_cell(grid, r, c_idx))
+                record[field] = val
+                if val is not None:
+                    has_row_data = True
+
+        if has_row_data:
+            rows_out.append(record)
+
+    return rows_out
 
 
 def _read_group_rows(group_name: str, group_cfg: dict, log_fn) -> list[dict]:
@@ -97,10 +189,14 @@ def _read_group_rows(group_name: str, group_cfg: dict, log_fn) -> list[dict]:
         return []
 
     files = sorted(
-        p for p in folder.glob("*.xlsx") if not p.name.startswith("~$")
+        p
+        for p in folder.iterdir()
+        if p.is_file()
+        and not p.name.startswith("~$")
+        and p.suffix.lower() in (".xlsx", ".csv")
     )
     if not files:
-        log_fn(f"[{group_name}] Nessun file .xlsx trovato in {folder}")
+        log_fn(f"[{group_name}] Nessun file .xlsx o .csv trovato in {folder}")
         return []
 
     header_row = int(group_cfg.get("header_row") or 1)
@@ -110,59 +206,45 @@ def _read_group_rows(group_name: str, group_cfg: dict, log_fn) -> list[dict]:
 
     rows_out = []
     for file_path in files:
-        wb = openpyxl.load_workbook(file_path, data_only=True)
-        ws = wb[sheet_name] if (sheet_name and sheet_name in wb.sheetnames) else wb.active
-        header_lookup = _build_header_lookup(ws, header_row)
+        if file_path.suffix.lower() == ".csv":
+            grid = _read_csv_grid(file_path)
+            max_cols = max((len(r) for r in grid), default=0)
+            extracted = _extract_from_grid(
+                grid=grid,
+                max_cols=max_cols,
+                group_name=group_name,
+                header_row=header_row,
+                data_start_row=data_start_row,
+                col_mapping=col_mapping,
+                log_fn=log_fn,
+                file_name=file_path.name,
+            )
+        else:
+            wb = openpyxl.load_workbook(file_path, data_only=True)
+            ws = (
+                wb[sheet_name]
+                if (sheet_name and sheet_name in wb.sheetnames)
+                else wb.active
+            )
+            grid = [
+                [ws.cell(row=r, column=c).value for c in range(1, ws.max_column + 1)]
+                for r in range(1, ws.max_row + 1)
+            ]
+            max_cols = ws.max_column
+            wb.close()
+            extracted = _extract_from_grid(
+                grid=grid,
+                max_cols=max_cols,
+                group_name=group_name,
+                header_row=header_row,
+                data_start_row=data_start_row,
+                col_mapping=col_mapping,
+                log_fn=log_fn,
+                file_name=file_path.name,
+            )
 
-        # Classifica ogni campo configurato: cella fissa (es. A1), colonna lettera, o nome intestazione
-        fixed_values = {}
-        row_col_indices = {}
-
-        for field in TARGET_FIELDS:
-            if field == "Tipo":
-                continue
-            spec = str(col_mapping.get(field) or "").strip()
-            if not spec:
-                # Campo lasciato vuoto nel setup -> viene skippato (resta None)
-                continue
-
-            if CELL_COORD_RE.match(spec):
-                fixed_values[field] = _read_cell_constant(ws, spec)
-            elif spec.isalpha() and len(spec) <= 3 and spec.lower() not in header_lookup:
-                row_col_indices[field] = column_index_from_string(spec.upper())
-            elif spec.lower() in header_lookup:
-                row_col_indices[field] = header_lookup[spec.lower()]
-            elif spec.isalpha() and len(spec) <= 3:
-                row_col_indices[field] = column_index_from_string(spec.upper())
-            else:
-                log_fn(
-                    f"[{group_name}] {file_path.name}: campo '{field}' ('{spec}') non trovato -> lasciato vuoto."
-                )
-
-        file_count = 0
-        for r in range(data_start_row, ws.max_row + 1):
-            record = {field: None for field in TARGET_FIELDS}
-            record["Tipo"] = group_name
-
-            # Applica eventuali valori fissi da cella (es. Serie in A1)
-            for field, fval in fixed_values.items():
-                record[field] = fval
-
-            # Legge i valori riga per riga
-            has_row_data = False
-            for field, c_idx in row_col_indices.items():
-                if c_idx <= ws.max_column:
-                    val = _clean_value(ws.cell(row=r, column=c_idx).value)
-                    record[field] = val
-                    if val is not None:
-                        has_row_data = True
-
-            if has_row_data:
-                rows_out.append(record)
-                file_count += 1
-
-        wb.close()
-        log_fn(f"[{group_name}] {file_path.name}: estratte {file_count} righe.")
+        rows_out.extend(extracted)
+        log_fn(f"[{group_name}] {file_path.name}: estratte {len(extracted)} righe.")
 
     return rows_out
 
@@ -213,12 +295,10 @@ def run_merge(cfg: dict, log_fn=print) -> str:
 
     used_cols = sorted(set(out_col_map.values()))
 
-    # Pulisce eventuali valori precedenti nelle colonne configurate a partire da output_start_row
     for r in range(output_start_row, ws_out.max_row + 1):
         for c in used_cols:
             ws_out.cell(row=r, column=c).value = None
 
-    # Scrive i record nelle colonne scelte dall'utente per ciascun campo
     for idx, rec in enumerate(all_records):
         r_curr = output_start_row + idx
         for field, c_idx in out_col_map.items():
