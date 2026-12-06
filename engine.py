@@ -6,6 +6,7 @@ from pathlib import Path
 import openpyxl
 from openpyxl.styles import Font
 from openpyxl.utils import column_index_from_string, coordinate_to_tuple, get_column_letter
+from openpyxl.worksheet.filters import CustomFilter, CustomFilters, FilterColumn
 
 TARGET_FIELDS = [
     "Data",
@@ -676,7 +677,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         pgs_extra_indirizzo_cols=False,
     )
 
-    # Fogli per singolo campo (partite con Data >= oggi)
+    # Fogli per singolo campo (tutte le partite del campo con filtro attivo Data >= oggi)
     mio_comune_norm = str(mio_comune or "").strip().lower() or None
     today = date.today()
     campi_distinti = list(
@@ -695,8 +696,6 @@ def run_merge(cfg: dict, log_fn=print) -> str:
             rec
             for rec in all_records
             if _resolve_effective_campo(rec, mio_comune_norm, campo_transcoding_norm) == campo_name
-            and isinstance(d := _parse_date_only(rec.get("Data")), date)
-            and d >= today
         ]
         sheet_title = _sanitize_sheet_name(campo_name, existing_sheet_names)
         existing_sheet_names.add(sheet_title)
@@ -713,6 +712,28 @@ def run_merge(cfg: dict, log_fn=print) -> str:
             mio_comune=mio_comune,
             campo_transcoding_norm=campo_transcoding_norm,
         )
+        campo_col_map = _resolve_output_columns(ws_campo, output_columns_cfg, output_header_row)
+        data_col_idx = campo_col_map.get("Data")
+        if data_col_idx is not None:
+            col_id = data_col_idx - 1
+            ws_campo.auto_filter.filterColumn.append(
+                FilterColumn(
+                    colId=col_id,
+                    customFilters=CustomFilters(
+                        customFilter=[
+                            CustomFilter(
+                                operator="greaterThanOrEqual",
+                                val=today.strftime("%Y-%m-%d"),
+                            )
+                        ]
+                    ),
+                )
+            )
+            for idx, rec in enumerate(campo_records):
+                r_curr = output_start_row + idx
+                d = _parse_date_only(rec.get("Data"))
+                if isinstance(d, date) and d < today:
+                    ws_campo.row_dimensions[r_curr].hidden = True
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb_out.save(output_path)
