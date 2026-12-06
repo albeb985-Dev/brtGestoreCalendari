@@ -303,6 +303,8 @@ def _extract_from_grid(
                 if val is not None:
                     has_row_data = True
 
+        # Se per PGS è presente 'Indirizzo' (o una colonna mappata a Campo/Comune contiene il testo con '-'),
+        # estrae Campo (0 -> primo '-') e Comune (ultimo '-' -> fine) ripulendo gli spazi.
         if group_name == "PGS":
             raw_addr = record.get("Indirizzo")
             if not raw_addr:
@@ -313,10 +315,9 @@ def _extract_from_grid(
             if raw_addr:
                 addr_clean, parsed_campo, parsed_comune = _parse_pgs_indirizzo(raw_addr)
                 record["Indirizzo"] = addr_clean
-                if not record.get("Campo") and parsed_campo:
-                    record["Campo"] = parsed_campo
-                if not record.get("Comune") and parsed_comune:
-                    record["Comune"] = parsed_comune
+                # Sovrascrive sempre Campo e Comune con quanto estratto da Indirizzo
+                record["Campo"] = parsed_campo
+                record["Comune"] = parsed_comune
                 record["PGS_Campo"] = parsed_campo
                 record["PGS_Comune"] = parsed_comune
             else:
@@ -439,10 +440,13 @@ def _write_records_to_sheet(
     output_start_row: int,
     extract_pgs_serie: bool = False,
     pgs_extra_indirizzo_cols: bool = False,
+    mio_comune: str | None = None,
 ) -> None:
     out_col_map = _resolve_output_columns(ws_out, output_columns_cfg, output_header_row)
     if not out_col_map:
         raise ValueError("Nessuna colonna di output configurata per il file complessivo.")
+
+    mio_comune_norm = str(mio_comune or "").strip().lower() or None
 
     used_cols = sorted(set(out_col_map.values()))
     max_col_to_clean = max(max(used_cols), ws_out.max_column)
@@ -459,17 +463,32 @@ def _write_records_to_sheet(
             hdr_cell = ws_out.cell(row=output_header_row, column=addr_col_idx, value="Indirizzo")
             _copy_cell_style(ws_out.cell(row=output_header_row, column=max(used_cols)), hdr_cell)
 
-        campo_extra_col = addr_col_idx + 1
-        comune_extra_col = addr_col_idx + 2
-        max_col_to_clean = max(max_col_to_clean, comune_extra_col)
+        # Riutilizza eventuali colonne Campo/Comune già presenti se non già usate da out_col_map,
+        # altrimenti inserisce/usa le due colonne subito dopo Indirizzo senza duplicarle.
+        used_set = set(used_cols)
+        campo_extra_col = header_lookup.get("campo")
+        if campo_extra_col is None or campo_extra_col in used_set:
+            campo_extra_col = addr_col_idx + 1
+            if campo_extra_col in used_set:
+                campo_extra_col = max(used_set) + 1
+        used_set.add(campo_extra_col)
+
+        comune_extra_col = header_lookup.get("comune")
+        if comune_extra_col is None or comune_extra_col in used_set:
+            comune_extra_col = campo_extra_col + 1
+            if comune_extra_col in used_set:
+                comune_extra_col = max(used_set) + 1
+        used_set.add(comune_extra_col)
+
+        max_col_to_clean = max(max_col_to_clean, addr_col_idx, campo_extra_col, comune_extra_col)
 
         h_campo = ws_out.cell(row=output_header_row, column=campo_extra_col)
-        if not h_campo.value:
+        if not str(h_campo.value or "").strip():
             h_campo.value = "Campo"
             _copy_cell_style(ws_out.cell(row=output_header_row, column=addr_col_idx), h_campo)
 
         h_comune = ws_out.cell(row=output_header_row, column=comune_extra_col)
-        if not h_comune.value:
+        if not str(h_comune.value or "").strip():
             h_comune.value = "Comune"
             _copy_cell_style(ws_out.cell(row=output_header_row, column=addr_col_idx), h_comune)
 
@@ -501,6 +520,9 @@ def _write_records_to_sheet(
                     cell.number_format = "HH:MM"
             elif field == "Serie" and extract_pgs_serie and rec.get("Tipo") == "PGS":
                 cell.value = _extract_pgs_serie_code(raw_val)
+            elif field == "Campo" and mio_comune_norm:
+                rec_comune = str(rec.get("Comune") or "").strip().lower()
+                cell.value = raw_val if rec_comune == mio_comune_norm else None
             else:
                 cell.value = raw_val
 
@@ -528,6 +550,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     output_header_row = int(cfg.get("output_header_row") or 1)
     output_start_row = int(cfg.get("output_start_row") or 2)
     output_columns_cfg = cfg.get("output_columns") or {}
+    mio_comune = str(cfg.get("mio_comune") or "").strip() or None
 
     if not template_str:
         raise ValueError("Percorso del file template non impostato.")
@@ -566,6 +589,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         output_start_row,
         extract_pgs_serie=True,
         pgs_extra_indirizzo_cols=False,
+        mio_comune=mio_comune,
     )
     _write_records_to_sheet(
         ws_pgs,
