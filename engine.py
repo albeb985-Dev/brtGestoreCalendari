@@ -356,10 +356,8 @@ def _write_records_to_sheet(
     if not out_col_map:
         raise ValueError("Nessuna colonna di output configurata per il file complessivo.")
 
-    used_cols = sorted(set(out_col_map.values()))
-
     for r in range(output_start_row, ws_out.max_row + 1):
-        for c in used_cols:
+        for c in range(1, ws_out.max_column + 1):
             ws_out.cell(row=r, column=c).value = None
 
     for idx, rec in enumerate(records):
