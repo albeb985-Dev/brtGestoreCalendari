@@ -13,6 +13,7 @@ class GareMergerApp(tk.Tk):
         self.cfg = load_config()
         self.group_vars = {}
         self.output_col_vars = {}
+        self.transcoding_map = {}
         self._build_ui()
         self._load_values_to_ui()
 
@@ -46,6 +47,10 @@ class GareMergerApp(tk.Tk):
             tab = ttk.Frame(self.notebook)
             self.notebook.add(tab, text=f"Setup {gname}")
             self._build_group_tab(tab, gname)
+
+        tab_trans = ttk.Frame(self.notebook)
+        self.notebook.add(tab_trans, text="Trascodifica Campi")
+        self._build_transcoding_tab(tab_trans)
 
         # Pulsanti azione
         frm_btn = ttk.Frame(self)
@@ -145,6 +150,73 @@ class GareMergerApp(tk.Tk):
             ttk.Label(frm_cols, text=f"{field}:").grid(row=r, column=c, sticky="w", padx=(10, 4), pady=4)
             ttk.Entry(frm_cols, textvariable=var, width=22).grid(row=r, column=c + 1, sticky="w", padx=(0, 14), pady=4)
 
+    def _build_transcoding_tab(self, parent):
+        frm_input = ttk.Frame(parent)
+        frm_input.pack(fill="x", padx=8, pady=8)
+
+        self.var_trans_orig = tk.StringVar()
+        self.var_trans_dest = tk.StringVar()
+
+        ttk.Label(frm_input, text="Nome nel file:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=4)
+        ttk.Entry(frm_input, textvariable=self.var_trans_orig, width=26).grid(row=0, column=1, padx=(0, 12), pady=4)
+
+        ttk.Label(frm_input, text="Nome trascodificato:").grid(row=0, column=2, sticky="w", padx=(0, 4), pady=4)
+        ttk.Entry(frm_input, textvariable=self.var_trans_dest, width=26).grid(row=0, column=3, padx=(0, 12), pady=4)
+
+        ttk.Button(frm_input, text="Aggiungi / Aggiorna", command=self._on_add_transcoding).grid(row=0, column=4, padx=4)
+        ttk.Button(frm_input, text="Rimuovi selezionato", command=self._on_del_transcoding).grid(row=0, column=5, padx=4)
+
+        frm_tree = ttk.Frame(parent)
+        frm_tree.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        self.tree_trans = ttk.Treeview(frm_tree, columns=("orig", "dest"), show="headings", height=10)
+        self.tree_trans.heading("orig", text="Nome nel file")
+        self.tree_trans.heading("dest", text="Nome trascodificato")
+        self.tree_trans.column("orig", width=320)
+        self.tree_trans.column("dest", width=320)
+        self.tree_trans.pack(side="left", fill="both", expand=True)
+        self.tree_trans.bind("<<TreeviewSelect>>", self._on_select_transcoding)
+
+        sb = ttk.Scrollbar(frm_tree, orient="vertical", command=self.tree_trans.yview)
+        sb.pack(side="right", fill="y")
+        self.tree_trans.configure(yscrollcommand=sb.set)
+
+    def _refresh_transcoding_tree(self):
+        for item in self.tree_trans.get_children():
+            self.tree_trans.delete(item)
+        for orig, dest in self.transcoding_map.items():
+            self.tree_trans.insert("", "end", values=(orig, dest))
+
+    def _on_select_transcoding(self, _event=None):
+        sel = self.tree_trans.selection()
+        if not sel:
+            return
+        vals = self.tree_trans.item(sel[0], "values")
+        if len(vals) >= 2:
+            self.var_trans_orig.set(vals[0])
+            self.var_trans_dest.set(vals[1])
+
+    def _on_add_transcoding(self):
+        orig = self.var_trans_orig.get().strip()
+        dest = self.var_trans_dest.get().strip()
+        if not orig or not dest:
+            messagebox.showwarning("Attenzione", "Inserisci sia il nome nel file che il nome trascodificato.")
+            return
+        self.transcoding_map[orig] = dest
+        self._refresh_transcoding_tree()
+        self.var_trans_orig.set("")
+        self.var_trans_dest.set("")
+
+    def _on_del_transcoding(self):
+        sel = self.tree_trans.selection()
+        if not sel:
+            return
+        for item in sel:
+            vals = self.tree_trans.item(item, "values")
+            if vals:
+                self.transcoding_map.pop(vals[0], None)
+        self._refresh_transcoding_tree()
+
     def _browse_template(self):
         path = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx")])
         if path:
@@ -161,7 +233,7 @@ class GareMergerApp(tk.Tk):
             self.group_vars[group_name]["folder_path"].set(folder)
 
     def _load_values_to_ui(self):
-        self.var_template.set(self.cfg.get("template_path") or "template_gare.xlsx")
+        self.var_template.set(str(self.cfg.get("template_path") or ""))
         self.var_output.set(self.cfg.get("output_path") or "output_gare.xlsx")
         self.var_target_sheet.set(self.cfg.get("target_sheet") or "Totale")
         self.var_pgs_sheet.set(self.cfg.get("pgs_sheet") or "PGS")
@@ -188,6 +260,14 @@ class GareMergerApp(tk.Tk):
             for field, fvar in gvars["columns"].items():
                 fvar.set(str(cols.get(field) or ""))
 
+        raw_trans = self.cfg.get("campo_transcoding") or {}
+        self.transcoding_map = {
+            str(k).strip(): str(v).strip()
+            for k, v in raw_trans.items()
+            if str(k).strip() and str(v).strip()
+        }
+        self._refresh_transcoding_tree()
+
     def _collect_ui_to_config(self) -> dict:
         cfg = {
             "template_path": self.var_template.get().strip(),
@@ -198,6 +278,7 @@ class GareMergerApp(tk.Tk):
             "output_header_row": int(self.var_out_header_row.get().strip() or 1),
             "output_start_row": int(self.var_start_row.get().strip() or 2),
             "mio_comune": self.var_mio_comune.get().strip(),
+            "campo_transcoding": dict(self.transcoding_map),
             "output_columns": {
                 field: var.get().strip() for field, var in self.output_col_vars.items()
             },

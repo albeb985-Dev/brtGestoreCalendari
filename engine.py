@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 import openpyxl
+from openpyxl.styles import Font
 from openpyxl.utils import column_index_from_string, coordinate_to_tuple, get_column_letter
 
 TARGET_FIELDS = [
@@ -413,6 +414,18 @@ def _sort_records(records: list[dict]) -> list[dict]:
     )
 
 
+def _sanitize_sheet_name(name: str, existing_names: set[str]) -> str:
+    cleaned = re.sub(r"[\\/*?:\[\]]", "_", str(name).strip()) or "Campo"
+    base = cleaned[:31]
+    candidate = base
+    idx = 2
+    while candidate in existing_names:
+        suffix = f"_{idx}"
+        candidate = f"{base[: 31 - len(suffix)]}{suffix}"
+        idx += 1
+    return candidate
+
+
 def _get_or_create_target_sheet(wb_out, sheet_name: str, fallback_template_ws):
     """Restituisce il foglio con nome `sheet_name`; se non esiste nel template, clona il foglio base."""
     if sheet_name in wb_out.sheetnames:
@@ -432,6 +445,26 @@ def _copy_cell_style(src_cell, dst_cell) -> None:
         dst_cell.protection = src_cell.protection.copy()
 
 
+def _resolve_effective_campo(
+    rec: dict,
+    mio_comune_norm: str | None = None,
+    campo_transcoding_norm: dict[str, str] | None = None,
+):
+    raw_campo = rec.get("Campo")
+    if mio_comune_norm:
+        rec_comune = str(rec.get("Comune") or "").strip().lower()
+        if rec_comune != mio_comune_norm:
+            return None
+    if raw_campo is None:
+        return None
+    campo_str = str(raw_campo).strip()
+    if not campo_str:
+        return None
+    if campo_transcoding_norm:
+        return campo_transcoding_norm.get(campo_str.lower(), campo_str)
+    return campo_str
+
+
 def _write_records_to_sheet(
     ws_out,
     records: list[dict],
@@ -441,6 +474,7 @@ def _write_records_to_sheet(
     extract_pgs_serie: bool = False,
     pgs_extra_indirizzo_cols: bool = False,
     mio_comune: str | None = None,
+    campo_transcoding_norm: dict[str, str] | None = None,
 ) -> None:
     out_col_map = _resolve_output_columns(ws_out, output_columns_cfg, output_header_row)
     if not out_col_map:
@@ -520,9 +554,8 @@ def _write_records_to_sheet(
                     cell.number_format = "HH:MM"
             elif field == "Serie" and extract_pgs_serie and rec.get("Tipo") == "PGS":
                 cell.value = _extract_pgs_serie_code(raw_val)
-            elif field == "Campo" and mio_comune_norm:
-                rec_comune = str(rec.get("Comune") or "").strip().lower()
-                cell.value = raw_val if rec_comune == mio_comune_norm else None
+            elif field == "Campo" and (mio_comune_norm or campo_transcoding_norm):
+                cell.value = _resolve_effective_campo(rec, mio_comune_norm, campo_transcoding_norm)
             else:
                 cell.value = raw_val
 
@@ -540,6 +573,18 @@ def _write_records_to_sheet(
                 _copy_cell_style(ws_out.cell(row=output_start_row, column=addr_col_idx), c_campo)
                 _copy_cell_style(ws_out.cell(row=output_start_row, column=addr_col_idx), c_comune)
 
+    # Intestazioni in grassetto e filtri automatici
+    last_col = max(used_cols)
+    if pgs_extra_indirizzo_cols and comune_extra_col is not None:
+        last_col = max(last_col, comune_extra_col)
+    for c_idx in range(1, last_col + 1):
+        h_cell = ws_out.cell(row=output_header_row, column=c_idx)
+        if h_cell.value is not None and str(h_cell.value).strip() != "":
+            h_cell.font = h_cell.font.copy(bold=True) if h_cell.has_style else Font(bold=True)
+
+    last_row = max(output_header_row, output_start_row + len(records) - 1)
+    ws_out.auto_filter.ref = f"A{output_header_row}:{get_column_letter(last_col)}{last_row}"
+
 
 def run_merge(cfg: dict, log_fn=print) -> str:
     template_str = str(cfg.get("template_path") or "").strip()
@@ -551,17 +596,16 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     output_start_row = int(cfg.get("output_start_row") or 2)
     output_columns_cfg = cfg.get("output_columns") or {}
     mio_comune = str(cfg.get("mio_comune") or "").strip() or None
+    campo_transcoding_norm = {
+        str(k).strip().lower(): str(v).strip()
+        for k, v in (cfg.get("campo_transcoding") or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
 
-    if not template_str:
-        raise ValueError("Percorso del file template non impostato.")
     if not output_str:
         raise ValueError("Percorso del file di output non impostato.")
 
-    template_path = Path(template_str)
     output_path = Path(output_str)
-
-    if not template_path.exists():
-        raise FileNotFoundError(f"Template non trovato: {template_path}")
 
     pgs_records = _sort_records(
         _read_group_rows("PGS", (cfg.get("groups") or {}).get("PGS") or {}, log_fn)
@@ -571,11 +615,32 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     )
     all_records = _sort_records(pgs_records + fipav_records)
 
-    wb_out = openpyxl.load_workbook(template_path)
-    base_ws = wb_out[total_sheet_name] if total_sheet_name in wb_out.sheetnames else wb_out.active
-
-    if total_sheet_name not in wb_out.sheetnames:
+    if template_str:
+        template_path = Path(template_str)
+        if not template_path.exists():
+            raise FileNotFoundError(f"Template non trovato: {template_path}")
+        wb_out = openpyxl.load_workbook(template_path)
+        base_ws = wb_out[total_sheet_name] if total_sheet_name in wb_out.sheetnames else wb_out.active
+        if total_sheet_name not in wb_out.sheetnames:
+            base_ws.title = total_sheet_name
+    else:
+        wb_out = openpyxl.Workbook()
+        base_ws = wb_out.active
         base_ws.title = total_sheet_name
+        next_col = 1
+        used_header_cols = set()
+        for field in TARGET_FIELDS:
+            spec = str(output_columns_cfg.get(field) or "").strip()
+            if not spec:
+                continue
+            if spec.isalpha() and len(spec) <= 3:
+                col_idx = column_index_from_string(spec.upper())
+            else:
+                while next_col in used_header_cols:
+                    next_col += 1
+                col_idx = next_col
+            used_header_cols.add(col_idx)
+            base_ws.cell(row=output_header_row, column=col_idx, value=field)
 
     ws_total = _get_or_create_target_sheet(wb_out, total_sheet_name, base_ws)
     ws_pgs = _get_or_create_target_sheet(wb_out, pgs_sheet_name, base_ws)
@@ -590,6 +655,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         extract_pgs_serie=True,
         pgs_extra_indirizzo_cols=False,
         mio_comune=mio_comune,
+        campo_transcoding_norm=campo_transcoding_norm,
     )
     _write_records_to_sheet(
         ws_pgs,
@@ -609,6 +675,44 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         extract_pgs_serie=False,
         pgs_extra_indirizzo_cols=False,
     )
+
+    # Fogli per singolo campo (partite con Data >= oggi)
+    mio_comune_norm = str(mio_comune or "").strip().lower() or None
+    today = date.today()
+    campi_distinti = list(
+        dict.fromkeys(
+            c
+            for c in (
+                _resolve_effective_campo(rec, mio_comune_norm, campo_transcoding_norm)
+                for rec in all_records
+            )
+            if c
+        )
+    )
+    existing_sheet_names = set(wb_out.sheetnames)
+    for campo_name in campi_distinti:
+        campo_records = [
+            rec
+            for rec in all_records
+            if _resolve_effective_campo(rec, mio_comune_norm, campo_transcoding_norm) == campo_name
+            and isinstance(d := _parse_date_only(rec.get("Data")), date)
+            and d >= today
+        ]
+        sheet_title = _sanitize_sheet_name(campo_name, existing_sheet_names)
+        existing_sheet_names.add(sheet_title)
+        ws_campo = wb_out.copy_worksheet(ws_total)
+        ws_campo.title = sheet_title
+        _write_records_to_sheet(
+            ws_campo,
+            campo_records,
+            output_columns_cfg,
+            output_header_row,
+            output_start_row,
+            extract_pgs_serie=True,
+            pgs_extra_indirizzo_cols=False,
+            mio_comune=mio_comune,
+            campo_transcoding_norm=campo_transcoding_norm,
+        )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb_out.save(output_path)

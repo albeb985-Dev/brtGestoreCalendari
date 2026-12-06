@@ -1,5 +1,5 @@
 {
-  "template_path": "C:/Users/Albe89/Downloads/Template.xlsx",
+  "template_path": "",
   "output_path": "C:/Users/Albe89/Downloads/Output.xlsx",
   "target_sheet": "Totale",
   "pgs_sheet": "PGS",
@@ -7,6 +7,13 @@
   "output_header_row": 1,
   "output_start_row": 2,
   "mio_comune": "GORGONZOLA",
+  "campo_transcoding": {
+    "PALAZZETTO DELLO SPORT": "PALAZZETTO DELLO SPORT",
+    "PALAZZO DELLO SPORT GORGONZOLA": "PALAZZETTO DELLO SPORT",
+    "ORATORIO S.LUIGI": "ORATORIO S.LUIGI",
+    "ORATORIO MASCHILE": "ORATORIO S.LUIGI",
+    "ORATORIO MASCHILE GORGONZOLA": "ORATORIO S.LUIGI"
+  },
   "output_columns": {
     "Data": "A",
     "Ora": "B",
