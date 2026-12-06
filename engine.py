@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 import openpyxl
-from openpyxl.styles import Font
+from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import column_index_from_string, coordinate_to_tuple, get_column_letter
 from openpyxl.worksheet.filters import CustomFilter, CustomFilters, FilterColumn
 
@@ -597,6 +597,8 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     output_start_row = int(cfg.get("output_start_row") or 2)
     output_columns_cfg = cfg.get("output_columns") or {}
     mio_comune = str(cfg.get("mio_comune") or "").strip() or None
+    occ_inizio_ore = float(str(cfg.get("occupazione_inizio_ore") if cfg.get("occupazione_inizio_ore") not in (None, "") else 1).replace(",", "."))
+    occ_fine_ore = float(str(cfg.get("occupazione_fine_ore") if cfg.get("occupazione_fine_ore") not in (None, "") else 1.5).replace(",", "."))
     campo_transcoding_norm = {
         str(k).strip().lower(): str(v).strip()
         for k, v in (cfg.get("campo_transcoding") or {}).items()
@@ -714,6 +716,77 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         )
         campo_col_map = _resolve_output_columns(ws_campo, output_columns_cfg, output_header_row)
         data_col_idx = campo_col_map.get("Data")
+        ora_col_idx = campo_col_map.get("Ora")
+
+        # Colonne aggiuntive: Inizio Occupazione, Fine Occupazione, Verifica
+        base_last_col = max(campo_col_map.values())
+        col_occ_inizio = base_last_col + 1
+        col_occ_fine = base_last_col + 2
+        col_verifica = base_last_col + 3
+
+        for col_i, title in (
+            (col_occ_inizio, "Inizio Occupazione"),
+            (col_occ_fine, "Fine Occupazione"),
+            (col_verifica, "Verifica"),
+        ):
+            h_cell = ws_campo.cell(row=output_header_row, column=col_i, value=title)
+            _copy_cell_style(ws_campo.cell(row=output_header_row, column=base_last_col), h_cell)
+            h_cell.font = h_cell.font.copy(bold=True) if h_cell.has_style else Font(bold=True)
+
+        intervals = []
+        for rec in campo_records:
+            d = _parse_date_only(rec.get("Data"))
+            t = _parse_time_only(rec.get("Ora"))
+            if isinstance(d, date) and isinstance(t, time):
+                dt_base = datetime.combine(d, t)
+                intervals.append((dt_base - timedelta(hours=occ_inizio_ore), dt_base + timedelta(hours=occ_fine_ore)))
+            else:
+                intervals.append(None)
+
+        fill_red = PatternFill(fill_type="solid", start_color="FF9999", end_color="FF9999")
+        fill_orange = PatternFill(fill_type="solid", start_color="FFCC99", end_color="FFCC99")
+        fill_green = PatternFill(fill_type="solid", start_color="C6EFCE", end_color="C6EFCE")
+
+        ora_letter = get_column_letter(ora_col_idx) if ora_col_idx is not None else None
+        for idx, rec in enumerate(campo_records):
+            r_curr = output_start_row + idx
+            if ora_letter is not None:
+                c_ini = ws_campo.cell(row=r_curr, column=col_occ_inizio, value=f"={ora_letter}{r_curr}-({occ_inizio_ore}/24)")
+                c_ini.number_format = "HH:MM"
+                c_fin = ws_campo.cell(row=r_curr, column=col_occ_fine, value=f"={ora_letter}{r_curr}+({occ_fine_ore}/24)")
+                c_fin.number_format = "HH:MM"
+
+            curr_iv = intervals[idx]
+            c_ver = ws_campo.cell(row=r_curr, column=col_verifica)
+            if curr_iv is None:
+                c_ver.value = None
+                continue
+
+            s1, e1 = curr_iv
+            has_total = False
+            has_partial = False
+            for nb_idx in (idx - 1, idx + 1):
+                if 0 <= nb_idx < len(intervals) and intervals[nb_idx] is not None:
+                    s2, e2 = intervals[nb_idx]
+                    if s1 < e2 and s2 < e1:
+                        if (s1 <= s2 and e1 >= e2) or (s2 <= s1 and e2 >= e1):
+                            has_total = True
+                        else:
+                            has_partial = True
+
+            if has_total:
+                c_ver.value = "Sovrapposizione totale"
+                c_ver.fill = fill_red
+            elif has_partial:
+                c_ver.value = "Sovrapposizione parziale"
+                c_ver.fill = fill_orange
+            else:
+                c_ver.value = "OK"
+                c_ver.fill = fill_green
+
+        last_row_campo = max(output_header_row, output_start_row + len(campo_records) - 1)
+        ws_campo.auto_filter.ref = f"A{output_header_row}:{get_column_letter(col_verifica)}{last_row_campo}"
+
         if data_col_idx is not None:
             col_id = data_col_idx - 1
             ws_campo.auto_filter.filterColumn.append(

@@ -71,6 +71,8 @@ class GareMergerApp(tk.Tk):
         self.var_out_header_row = tk.StringVar()
         self.var_start_row = tk.StringVar()
         self.var_mio_comune = tk.StringVar()
+        self.var_occ_inizio = tk.StringVar()
+        self.var_occ_fine = tk.StringVar()
 
         frm_top = ttk.Frame(parent)
         frm_top.pack(fill="x", padx=8, pady=8)
@@ -92,6 +94,12 @@ class GareMergerApp(tk.Tk):
 
         ttk.Label(frm_top, text="Mio Comune:").grid(row=1, column=4, sticky="w", pady=3)
         ttk.Entry(frm_top, textvariable=self.var_mio_comune, width=18).grid(row=1, column=5, sticky="w", padx=4)
+
+        ttk.Label(frm_top, text="Anticipo inizio (h):").grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Entry(frm_top, textvariable=self.var_occ_inizio, width=6).grid(row=2, column=1, sticky="w", padx=4)
+
+        ttk.Label(frm_top, text="Durata fine (h):").grid(row=2, column=2, sticky="w", pady=3)
+        ttk.Entry(frm_top, textvariable=self.var_occ_fine, width=6).grid(row=2, column=3, sticky="w", padx=4)
 
         frm_cols = ttk.LabelFrame(
             parent,
@@ -241,6 +249,8 @@ class GareMergerApp(tk.Tk):
         self.var_out_header_row.set(str(self.cfg.get("output_header_row") or 1))
         self.var_start_row.set(str(self.cfg.get("output_start_row") or 2))
         self.var_mio_comune.set(str(self.cfg.get("mio_comune") or ""))
+        self.var_occ_inizio.set(str(self.cfg.get("occupazione_inizio_ore") if self.cfg.get("occupazione_inizio_ore") not in (None, "") else 1))
+        self.var_occ_fine.set(str(self.cfg.get("occupazione_fine_ore") if self.cfg.get("occupazione_fine_ore") not in (None, "") else 1.5))
 
         default_letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
         out_cols = self.cfg.get("output_columns") or {}
@@ -278,6 +288,8 @@ class GareMergerApp(tk.Tk):
             "output_header_row": int(self.var_out_header_row.get().strip() or 1),
             "output_start_row": int(self.var_start_row.get().strip() or 2),
             "mio_comune": self.var_mio_comune.get().strip(),
+            "occupazione_inizio_ore": float((self.var_occ_inizio.get().strip() or "1").replace(",", ".")),
+            "occupazione_fine_ore": float((self.var_occ_fine.get().strip() or "1.5").replace(",", ".")),
             "campo_transcoding": dict(self.transcoding_map),
             "output_columns": {
                 field: var.get().strip() for field, var in self.output_col_vars.items()
