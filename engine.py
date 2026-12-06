@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 import openpyxl
-from openpyxl.utils import column_index_from_string, coordinate_to_tuple
+from openpyxl.utils import column_index_from_string, coordinate_to_tuple, get_column_letter
 
 TARGET_FIELDS = [
     "Data",
@@ -37,6 +37,35 @@ def _extract_pgs_serie_code(val):
     if m:
         return m.group(1).upper()
     return s
+
+
+def _parse_pgs_indirizzo(val) -> tuple[str | None, str | None, str | None]:
+    """
+    Dato un valore 'Indirizzo' formattato con separatori '-', restituisce:
+    (indirizzo_originale_pulito, campo_estratti, comune_estratto)
+    - Campo: dall'inizio (0) fino al primo '-' (senza spazi superflui)
+    - Comune: dall'ultimo '-' fino alla fine (senza spazi superflui)
+    """
+    if val is None:
+        return None, None, None
+    s = str(val).strip()
+    if not s:
+        return None, None, None
+
+    first_dash = s.find("-")
+    last_dash = s.rfind("-")
+
+    if first_dash == -1:
+        campo = s
+        comune = None
+    elif first_dash == last_dash:
+        campo = s[:first_dash].strip() or None
+        comune = s[last_dash + 1 :].strip() or None
+    else:
+        campo = s[:first_dash].strip() or None
+        comune = s[last_dash + 1 :].strip() or None
+
+    return s, campo, comune
 
 
 DATE_FORMATS = (
@@ -150,6 +179,19 @@ def _build_header_lookup(ws, header_row: int) -> dict[str, int]:
     return lookup
 
 
+def _resolve_column_spec(spec: str, header_lookup: dict[str, int]) -> int | None:
+    s = str(spec or "").strip()
+    if not s:
+        return None
+    if s.isalpha() and len(s) <= 3 and s.lower() not in header_lookup:
+        return column_index_from_string(s.upper())
+    if s.lower() in header_lookup:
+        return header_lookup[s.lower()]
+    if s.isalpha() and len(s) <= 3:
+        return column_index_from_string(s.upper())
+    return None
+
+
 def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -> dict[str, int]:
     header_lookup = _build_header_lookup(ws_out, header_row)
     resolved = {}
@@ -159,12 +201,9 @@ def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -
         if not spec:
             continue
 
-        if spec.isalpha() and len(spec) <= 3 and spec.lower() not in header_lookup:
-            resolved[field] = column_index_from_string(spec.upper())
-        elif spec.lower() in header_lookup:
-            resolved[field] = header_lookup[spec.lower()]
-        elif spec.isalpha() and len(spec) <= 3:
-            resolved[field] = column_index_from_string(spec.upper())
+        col_idx = _resolve_column_spec(spec, header_lookup)
+        if col_idx is not None:
+            resolved[field] = col_idx
         else:
             raise ValueError(
                 f"Colonna di output non trovata per il campo '{field}': '{spec}' "
@@ -228,10 +267,9 @@ def _extract_from_grid(
 
     fixed_values = {}
     row_col_indices = {}
+    all_keys = list(dict.fromkeys([*(f for f in TARGET_FIELDS if f != "Tipo"), "Indirizzo", *col_mapping.keys()]))
 
-    for field in TARGET_FIELDS:
-        if field == "Tipo":
-            continue
+    for field in all_keys:
         spec = str(col_mapping.get(field) or "").strip()
         if not spec:
             continue
@@ -239,21 +277,20 @@ def _extract_from_grid(
         if CELL_COORD_RE.match(spec):
             r_idx, c_idx = coordinate_to_tuple(spec.upper())
             fixed_values[field] = _clean_value(_grid_cell(grid, r_idx, c_idx))
-        elif spec.isalpha() and len(spec) <= 3 and spec.lower() not in header_lookup:
-            row_col_indices[field] = column_index_from_string(spec.upper())
-        elif spec.lower() in header_lookup:
-            row_col_indices[field] = header_lookup[spec.lower()]
-        elif spec.isalpha() and len(spec) <= 3:
-            row_col_indices[field] = column_index_from_string(spec.upper())
         else:
-            log_fn(
-                f"[{group_name}] {file_name}: campo '{field}' ('{spec}') non trovato -> lasciato vuoto."
-            )
+            col_idx = _resolve_column_spec(spec, header_lookup)
+            if col_idx is not None:
+                row_col_indices[field] = col_idx
+            else:
+                log_fn(
+                    f"[{group_name}] {file_name}: campo '{field}' ('{spec}') non trovato -> lasciato vuoto."
+                )
 
     rows_out = []
     for r in range(data_start_row, len(grid) + 1):
         record = {field: None for field in TARGET_FIELDS}
         record["Tipo"] = group_name
+        record["Indirizzo"] = None
 
         for field, fval in fixed_values.items():
             record[field] = fval
@@ -265,6 +302,26 @@ def _extract_from_grid(
                 record[field] = val
                 if val is not None:
                     has_row_data = True
+
+        if group_name == "PGS":
+            raw_addr = record.get("Indirizzo")
+            if not raw_addr:
+                for candidate in (record.get("Campo"), record.get("Comune")):
+                    if isinstance(candidate, str) and "-" in candidate:
+                        raw_addr = candidate
+                        break
+            if raw_addr:
+                addr_clean, parsed_campo, parsed_comune = _parse_pgs_indirizzo(raw_addr)
+                record["Indirizzo"] = addr_clean
+                if not record.get("Campo") and parsed_campo:
+                    record["Campo"] = parsed_campo
+                if not record.get("Comune") and parsed_comune:
+                    record["Comune"] = parsed_comune
+                record["PGS_Campo"] = parsed_campo
+                record["PGS_Comune"] = parsed_comune
+            else:
+                record["PGS_Campo"] = record.get("Campo")
+                record["PGS_Comune"] = record.get("Comune")
 
         if has_row_data:
             rows_out.append(record)
@@ -364,6 +421,16 @@ def _get_or_create_target_sheet(wb_out, sheet_name: str, fallback_template_ws):
     return cloned
 
 
+def _copy_cell_style(src_cell, dst_cell) -> None:
+    if src_cell.has_style:
+        dst_cell.font = src_cell.font.copy()
+        dst_cell.fill = src_cell.fill.copy()
+        dst_cell.border = src_cell.border.copy()
+        dst_cell.alignment = src_cell.alignment.copy()
+        dst_cell.number_format = src_cell.number_format
+        dst_cell.protection = src_cell.protection.copy()
+
+
 def _write_records_to_sheet(
     ws_out,
     records: list[dict],
@@ -371,6 +438,7 @@ def _write_records_to_sheet(
     output_header_row: int,
     output_start_row: int,
     extract_pgs_serie: bool = False,
+    pgs_extra_indirizzo_cols: bool = False,
 ) -> None:
     out_col_map = _resolve_output_columns(ws_out, output_columns_cfg, output_header_row)
     if not out_col_map:
@@ -378,6 +446,38 @@ def _write_records_to_sheet(
 
     used_cols = sorted(set(out_col_map.values()))
     max_col_to_clean = max(max(used_cols), ws_out.max_column)
+
+    addr_col_idx = None
+    campo_extra_col = None
+    comune_extra_col = None
+
+    if pgs_extra_indirizzo_cols:
+        header_lookup = _build_header_lookup(ws_out, output_header_row)
+        addr_col_idx = header_lookup.get("indirizzo")
+        if addr_col_idx is None:
+            addr_col_idx = max(used_cols) + 1
+            hdr_cell = ws_out.cell(row=output_header_row, column=addr_col_idx, value="Indirizzo")
+            _copy_cell_style(ws_out.cell(row=output_header_row, column=max(used_cols)), hdr_cell)
+
+        campo_extra_col = addr_col_idx + 1
+        comune_extra_col = addr_col_idx + 2
+        max_col_to_clean = max(max_col_to_clean, comune_extra_col)
+
+        h_campo = ws_out.cell(row=output_header_row, column=campo_extra_col)
+        if not h_campo.value:
+            h_campo.value = "Campo"
+            _copy_cell_style(ws_out.cell(row=output_header_row, column=addr_col_idx), h_campo)
+
+        h_comune = ws_out.cell(row=output_header_row, column=comune_extra_col)
+        if not h_comune.value:
+            h_comune.value = "Comune"
+            _copy_cell_style(ws_out.cell(row=output_header_row, column=addr_col_idx), h_comune)
+
+        for extra_c in (campo_extra_col, comune_extra_col):
+            src_letter = get_column_letter(addr_col_idx)
+            dst_letter = get_column_letter(extra_c)
+            if ws_out.column_dimensions[src_letter].width and not ws_out.column_dimensions[dst_letter].width:
+                ws_out.column_dimensions[dst_letter].width = ws_out.column_dimensions[src_letter].width
 
     for r in range(output_start_row, ws_out.max_row + 1):
         for c in range(1, max_col_to_clean + 1):
@@ -403,6 +503,20 @@ def _write_records_to_sheet(
                 cell.value = _extract_pgs_serie_code(raw_val)
             else:
                 cell.value = raw_val
+
+        if pgs_extra_indirizzo_cols and addr_col_idx is not None:
+            c_addr = ws_out.cell(row=r_curr, column=addr_col_idx)
+            c_campo = ws_out.cell(row=r_curr, column=campo_extra_col)
+            c_comune = ws_out.cell(row=r_curr, column=comune_extra_col)
+
+            c_addr.value = rec.get("Indirizzo")
+            c_campo.value = rec.get("PGS_Campo")
+            c_comune.value = rec.get("PGS_Comune")
+
+            if r_curr > output_start_row:
+                _copy_cell_style(ws_out.cell(row=output_start_row, column=addr_col_idx), c_addr)
+                _copy_cell_style(ws_out.cell(row=output_start_row, column=addr_col_idx), c_campo)
+                _copy_cell_style(ws_out.cell(row=output_start_row, column=addr_col_idx), c_comune)
 
 
 def run_merge(cfg: dict, log_fn=print) -> str:
@@ -451,6 +565,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         output_header_row,
         output_start_row,
         extract_pgs_serie=True,
+        pgs_extra_indirizzo_cols=False,
     )
     _write_records_to_sheet(
         ws_pgs,
@@ -459,6 +574,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         output_header_row,
         output_start_row,
         extract_pgs_serie=False,
+        pgs_extra_indirizzo_cols=True,
     )
     _write_records_to_sheet(
         ws_fipav,
@@ -467,6 +583,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         output_header_row,
         output_start_row,
         extract_pgs_serie=False,
+        pgs_extra_indirizzo_cols=False,
     )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
