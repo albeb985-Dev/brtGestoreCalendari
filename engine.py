@@ -149,7 +149,7 @@ def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -
         else:
             raise ValueError(
                 f"Colonna di output non trovata per il campo '{field}': '{spec}' "
-                f"(verifica lettera colonna o intestazione alla riga {header_row} del template)."
+                f"(verifica lettera colonna o intestazione alla riga {header_row} del foglio '{ws_out.title}')."
             )
 
     return resolved
@@ -325,47 +325,34 @@ def _read_group_rows(group_name: str, group_cfg: dict, log_fn) -> list[dict]:
     return rows_out
 
 
-def run_merge(cfg: dict, log_fn=print) -> str:
-    template_str = str(cfg.get("template_path") or "").strip()
-    output_str = str(cfg.get("output_path") or "").strip()
-    target_sheet_name = str(cfg.get("target_sheet") or "").strip() or None
-    output_header_row = int(cfg.get("output_header_row") or 1)
-    output_start_row = int(cfg.get("output_start_row") or 2)
-
-    if not template_str:
-        raise ValueError("Percorso del file template non impostato.")
-    if not output_str:
-        raise ValueError("Percorso del file di output non impostato.")
-
-    template_path = Path(template_str)
-    output_path = Path(output_str)
-
-    if not template_path.exists():
-        raise FileNotFoundError(f"Template non trovato: {template_path}")
-
-    all_records = []
-    for group_name in ("PGS", "FIPAV"):
-        group_cfg = (cfg.get("groups") or {}).get(group_name) or {}
-        all_records.extend(_read_group_rows(group_name, group_cfg, log_fn))
-
-    all_records.sort(
+def _sort_records(records: list[dict]) -> list[dict]:
+    return sorted(
+        records,
         key=lambda x: (
             str(_parse_date_only(x.get("Data")) or ""),
             str(_parse_time_only(x.get("Ora")) or ""),
             str(x.get("Tipo") or ""),
-        )
+        ),
     )
 
-    wb_out = openpyxl.load_workbook(template_path)
-    ws_out = (
-        wb_out[target_sheet_name]
-        if (target_sheet_name and target_sheet_name in wb_out.sheetnames)
-        else wb_out.active
-    )
 
-    out_col_map = _resolve_output_columns(
-        ws_out, cfg.get("output_columns") or {}, output_header_row
-    )
+def _get_or_create_target_sheet(wb_out, sheet_name: str, fallback_template_ws):
+    """Restituisce il foglio con nome `sheet_name`; se non esiste nel template, clona il foglio base."""
+    if sheet_name in wb_out.sheetnames:
+        return wb_out[sheet_name]
+    cloned = wb_out.copy_worksheet(fallback_template_ws)
+    cloned.title = sheet_name
+    return cloned
+
+
+def _write_records_to_sheet(
+    ws_out,
+    records: list[dict],
+    output_columns_cfg: dict,
+    output_header_row: int,
+    output_start_row: int,
+) -> None:
+    out_col_map = _resolve_output_columns(ws_out, output_columns_cfg, output_header_row)
     if not out_col_map:
         raise ValueError("Nessuna colonna di output configurata per il file complessivo.")
 
@@ -375,7 +362,7 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         for c in used_cols:
             ws_out.cell(row=r, column=c).value = None
 
-    for idx, rec in enumerate(all_records):
+    for idx, rec in enumerate(records):
         r_curr = output_start_row + idx
         for field, c_idx in out_col_map.items():
             cell = ws_out.cell(row=r_curr, column=c_idx)
@@ -394,9 +381,57 @@ def run_merge(cfg: dict, log_fn=print) -> str:
             else:
                 cell.value = raw_val
 
+
+def run_merge(cfg: dict, log_fn=print) -> str:
+    template_str = str(cfg.get("template_path") or "").strip()
+    output_str = str(cfg.get("output_path") or "").strip()
+    total_sheet_name = str(cfg.get("target_sheet") or "Totale").strip() or "Totale"
+    pgs_sheet_name = str(cfg.get("pgs_sheet") or "PGS").strip() or "PGS"
+    fipav_sheet_name = str(cfg.get("fipav_sheet") or "FIPAV").strip() or "FIPAV"
+    output_header_row = int(cfg.get("output_header_row") or 1)
+    output_start_row = int(cfg.get("output_start_row") or 2)
+    output_columns_cfg = cfg.get("output_columns") or {}
+
+    if not template_str:
+        raise ValueError("Percorso del file template non impostato.")
+    if not output_str:
+        raise ValueError("Percorso del file di output non impostato.")
+
+    template_path = Path(template_str)
+    output_path = Path(output_str)
+
+    if not template_path.exists():
+        raise FileNotFoundError(f"Template non trovato: {template_path}")
+
+    pgs_records = _sort_records(
+        _read_group_rows("PGS", (cfg.get("groups") or {}).get("PGS") or {}, log_fn)
+    )
+    fipav_records = _sort_records(
+        _read_group_rows("FIPAV", (cfg.get("groups") or {}).get("FIPAV") or {}, log_fn)
+    )
+    all_records = _sort_records(pgs_records + fipav_records)
+
+    wb_out = openpyxl.load_workbook(template_path)
+    base_ws = wb_out[total_sheet_name] if total_sheet_name in wb_out.sheetnames else wb_out.active
+
+    # Se il foglio attivo iniziale non ha il nome del foglio totale e quest'ultimo non esiste, rinominalo
+    if total_sheet_name not in wb_out.sheetnames:
+        base_ws.title = total_sheet_name
+
+    ws_total = _get_or_create_target_sheet(wb_out, total_sheet_name, base_ws)
+    ws_pgs = _get_or_create_target_sheet(wb_out, pgs_sheet_name, base_ws)
+    ws_fipav = _get_or_create_target_sheet(wb_out, fipav_sheet_name, base_ws)
+
+    _write_records_to_sheet(ws_total, all_records, output_columns_cfg, output_header_row, output_start_row)
+    _write_records_to_sheet(ws_pgs, pgs_records, output_columns_cfg, output_header_row, output_start_row)
+    _write_records_to_sheet(ws_fipav, fipav_records, output_columns_cfg, output_header_row, output_start_row)
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb_out.save(output_path)
     wb_out.close()
 
-    log_fn(f"Completato: {len(all_records)} gare salvate in '{output_path}'.")
+    log_fn(
+        f"Completato: {len(all_records)} gare totali ({len(pgs_records)} PGS, {len(fipav_records)} FIPAV) "
+        f"salvate nei fogli '{total_sheet_name}', '{pgs_sheet_name}', '{fipav_sheet_name}' di '{output_path}'."
+    )
     return str(output_path)

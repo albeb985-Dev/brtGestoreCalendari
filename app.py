@@ -7,8 +7,8 @@ class GareMergerApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Unione Gare PGS & FIPAV")
-        self.geometry("800x680")
-        self.minsize(700, 580)
+        self.geometry("820x700")
+        self.minsize(720, 600)
 
         self.cfg = load_config()
         self.group_vars = {}
@@ -20,7 +20,7 @@ class GareMergerApp(tk.Tk):
         pad = {"padx": 8, "pady": 4}
 
         # Percorsi Template e File Complessivo
-        frm_files = ttk.LabelFrame(self, text="File Template e File Complessivo")
+        frm_files = ttk.LabelFrame(self, text="File Template e File Output")
         frm_files.pack(fill="x", **pad)
 
         self.var_template = tk.StringVar()
@@ -30,7 +30,7 @@ class GareMergerApp(tk.Tk):
         ttk.Entry(frm_files, textvariable=self.var_template, width=56).grid(row=0, column=1, padx=4, pady=4)
         ttk.Button(frm_files, text="Sfoglia...", command=self._browse_template).grid(row=0, column=2, padx=4)
 
-        ttk.Label(frm_files, text="Complessivo (.xlsx):").grid(row=1, column=0, sticky="w", padx=6, pady=4)
+        ttk.Label(frm_files, text="Output (.xlsx):").grid(row=1, column=0, sticky="w", padx=6, pady=4)
         ttk.Entry(frm_files, textvariable=self.var_output, width=56).grid(row=1, column=1, padx=4, pady=4)
         ttk.Button(frm_files, text="Salva come...", command=self._browse_output).grid(row=1, column=2, padx=4)
 
@@ -39,7 +39,7 @@ class GareMergerApp(tk.Tk):
         self.notebook.pack(fill="both", expand=True, **pad)
 
         tab_out = ttk.Frame(self.notebook)
-        self.notebook.add(tab_out, text="File Complessivo")
+        self.notebook.add(tab_out, text="File Output (3 Fogli)")
         self._build_output_tab(tab_out)
 
         for gname in ("PGS", "FIPAV"):
@@ -51,7 +51,7 @@ class GareMergerApp(tk.Tk):
         frm_btn = ttk.Frame(self)
         frm_btn.pack(fill="x", padx=8, pady=6)
         ttk.Button(frm_btn, text="Salva Setup", command=self._on_save).pack(side="left", padx=4)
-        ttk.Button(frm_btn, text="Genera Complessivo", command=self._on_run).pack(side="right", padx=4)
+        ttk.Button(frm_btn, text="Genera File Output", command=self._on_run).pack(side="right", padx=4)
 
         # Log
         frm_log = ttk.LabelFrame(self, text="Log elaborazione")
@@ -61,24 +61,32 @@ class GareMergerApp(tk.Tk):
 
     def _build_output_tab(self, parent):
         self.var_target_sheet = tk.StringVar()
+        self.var_pgs_sheet = tk.StringVar()
+        self.var_fipav_sheet = tk.StringVar()
         self.var_out_header_row = tk.StringVar()
         self.var_start_row = tk.StringVar()
 
         frm_top = ttk.Frame(parent)
         frm_top.pack(fill="x", padx=8, pady=8)
 
-        ttk.Label(frm_top, text="Nome foglio (vuoto = attivo):").grid(row=0, column=0, sticky="w", pady=3)
-        ttk.Entry(frm_top, textvariable=self.var_target_sheet, width=22).grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Label(frm_top, text="Foglio Totale:").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Entry(frm_top, textvariable=self.var_target_sheet, width=18).grid(row=0, column=1, sticky="w", padx=(4, 14))
+
+        ttk.Label(frm_top, text="Foglio PGS:").grid(row=0, column=2, sticky="w", pady=3)
+        ttk.Entry(frm_top, textvariable=self.var_pgs_sheet, width=18).grid(row=0, column=3, sticky="w", padx=(4, 14))
+
+        ttk.Label(frm_top, text="Foglio FIPAV:").grid(row=0, column=4, sticky="w", pady=3)
+        ttk.Entry(frm_top, textvariable=self.var_fipav_sheet, width=18).grid(row=0, column=5, sticky="w", padx=4)
 
         ttk.Label(frm_top, text="Riga intestazioni:").grid(row=1, column=0, sticky="w", pady=3)
-        ttk.Entry(frm_top, textvariable=self.var_out_header_row, width=6).grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Entry(frm_top, textvariable=self.var_out_header_row, width=6).grid(row=1, column=1, sticky="w", padx=4)
 
-        ttk.Label(frm_top, text="Riga inizio dati:").grid(row=2, column=0, sticky="w", pady=3)
-        ttk.Entry(frm_top, textvariable=self.var_start_row, width=6).grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Label(frm_top, text="Riga inizio dati:").grid(row=1, column=2, sticky="w", pady=3)
+        ttk.Entry(frm_top, textvariable=self.var_start_row, width=6).grid(row=1, column=3, sticky="w", padx=4)
 
         frm_cols = ttk.LabelFrame(
             parent,
-            text="Colonna di destinazione nel file complessivo per ciascun dato (lettera A, B... o nome intestazione; vuoto = non scrivere)",
+            text="Colonna di destinazione nei 3 fogli per ciascun dato (lettera A, B... o nome intestazione; vuoto = non scrivere)",
         )
         frm_cols.pack(fill="both", expand=True, padx=8, pady=4)
 
@@ -151,7 +159,9 @@ class GareMergerApp(tk.Tk):
     def _load_values_to_ui(self):
         self.var_template.set(self.cfg.get("template_path") or "template_gare.xlsx")
         self.var_output.set(self.cfg.get("output_path") or "output_gare.xlsx")
-        self.var_target_sheet.set(self.cfg.get("target_sheet") or "")
+        self.var_target_sheet.set(self.cfg.get("target_sheet") or "Totale")
+        self.var_pgs_sheet.set(self.cfg.get("pgs_sheet") or "PGS")
+        self.var_fipav_sheet.set(self.cfg.get("fipav_sheet") or "FIPAV")
         self.var_out_header_row.set(str(self.cfg.get("output_header_row") or 1))
         self.var_start_row.set(str(self.cfg.get("output_start_row") or 2))
 
@@ -177,7 +187,9 @@ class GareMergerApp(tk.Tk):
         cfg = {
             "template_path": self.var_template.get().strip(),
             "output_path": self.var_output.get().strip(),
-            "target_sheet": self.var_target_sheet.get().strip() or None,
+            "target_sheet": self.var_target_sheet.get().strip() or "Totale",
+            "pgs_sheet": self.var_pgs_sheet.get().strip() or "PGS",
+            "fipav_sheet": self.var_fipav_sheet.get().strip() or "FIPAV",
             "output_header_row": int(self.var_out_header_row.get().strip() or 1),
             "output_start_row": int(self.var_start_row.get().strip() or 2),
             "output_columns": {
@@ -218,7 +230,7 @@ class GareMergerApp(tk.Tk):
             self.txt_log.delete("1.0", "end")
             self.txt_log.configure(state="disabled")
             run_merge(self.cfg, log_fn=self._log)
-            messagebox.showinfo("Fatto", "File complessivo generato con successo.")
+            messagebox.showinfo("Fatto", "File output (Totale, PGS, FIPAV) generato con successo.")
         except Exception as exc:
             self._log(f"ERRORE: {exc}")
             messagebox.showerror("Errore elaborazione", str(exc))
