@@ -125,7 +125,7 @@ def _parse_date_only(val):
             return val
     if isinstance(val, str):
         s = val.strip()
-        if not s:
+        if not s or s.lower() in ("indefinita", "indefinito"):
             return None
         s_date = s.split(" ")[0].split("T")[0]
         for fmt in DATE_FORMATS:
@@ -152,7 +152,7 @@ def _parse_time_only(val):
             return val
     if isinstance(val, str):
         s = val.strip()
-        if not s:
+        if not s or s.lower() in ("indefinita", "indefinito"):
             return None
         if " " in s:
             s = s.split(" ")[-1]
@@ -750,13 +750,13 @@ def run_merge(cfg: dict, log_fn=print) -> str:
         ora_letter = get_column_letter(ora_col_idx) if ora_col_idx is not None else None
         for idx, rec in enumerate(campo_records):
             r_curr = output_start_row + idx
-            if ora_letter is not None:
+            curr_iv = intervals[idx]
+            if ora_letter is not None and curr_iv is not None:
                 c_ini = ws_campo.cell(row=r_curr, column=col_occ_inizio, value=f"={ora_letter}{r_curr}-({occ_inizio_ore}/24)")
                 c_ini.number_format = "HH:MM"
                 c_fin = ws_campo.cell(row=r_curr, column=col_occ_fine, value=f"={ora_letter}{r_curr}+({occ_fine_ore}/24)")
                 c_fin.number_format = "HH:MM"
 
-            curr_iv = intervals[idx]
             c_ver = ws_campo.cell(row=r_curr, column=col_verifica)
             if curr_iv is None:
                 c_ver.value = None
