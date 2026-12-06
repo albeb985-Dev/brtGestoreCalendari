@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime, date, time, timedelta
 import json
 import re
 from pathlib import Path
@@ -18,6 +19,22 @@ TARGET_FIELDS = [
 ]
 
 CELL_COORD_RE = re.compile(r"^([A-Za-z]{1,3})(\d+)$")
+
+DATE_FORMATS = (
+    "%d/%m/%Y",
+    "%d-%m-%Y",
+    "%Y-%m-%d",
+    "%Y/%m/%d",
+    "%d/%m/%y",
+    "%d-%m-%y",
+)
+
+TIME_FORMATS = (
+    "%H:%M:%S",
+    "%H:%M",
+    "%H.%M",
+    "%H.%M.%S",
+)
 
 
 def load_config(config_path: str = "config.json") -> dict:
@@ -40,6 +57,67 @@ def _clean_value(val):
     return val
 
 
+def _excel_serial_to_datetime(num: float) -> datetime:
+    return datetime(1899, 12, 30) + timedelta(days=float(num))
+
+
+def _parse_date_only(val):
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        try:
+            return _excel_serial_to_datetime(val).date()
+        except Exception:
+            return val
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        s_date = s.split(" ")[0].split("T")[0]
+        for fmt in DATE_FORMATS:
+            try:
+                return datetime.strptime(s_date, fmt).date()
+            except ValueError:
+                continue
+        return s
+    return val
+
+
+def _parse_time_only(val):
+    if val is None or val == "":
+        return None
+    if isinstance(val, time):
+        return val.replace(microsecond=0)
+    if isinstance(val, datetime):
+        return val.time().replace(microsecond=0)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        try:
+            dt = _excel_serial_to_datetime(val % 1)
+            return dt.time().replace(microsecond=0)
+        except Exception:
+            return val
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        if " " in s:
+            s = s.split(" ")[-1]
+        elif "T" in s:
+            s = s.split("T")[-1]
+        s = s.replace(".", ":")
+        for fmt in TIME_FORMATS:
+            try:
+                return datetime.strptime(s, fmt).time().replace(microsecond=0)
+            except ValueError:
+                continue
+        return s
+    return val
+
+
 def _build_header_lookup(ws, header_row: int) -> dict[str, int]:
     lookup = {}
     if header_row < 1 or header_row > ws.max_row:
@@ -54,7 +132,6 @@ def _build_header_lookup(ws, header_row: int) -> dict[str, int]:
 
 
 def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -> dict[str, int]:
-    """Risolve {campo_target: indice_colonna_output_1_based}."""
     header_lookup = _build_header_lookup(ws_out, header_row)
     resolved = {}
 
@@ -79,7 +156,6 @@ def _resolve_output_columns(ws_out, output_columns_cfg: dict, header_row: int) -
 
 
 def _read_csv_grid(file_path: Path) -> list[list]:
-    """Legge un CSV gestendo codifiche italiane/Windows e delimitatori (; , \t)."""
     encodings = ("utf-8-sig", "cp1252", "latin-1")
     raw_text = None
     for enc in encodings:
@@ -274,8 +350,8 @@ def run_merge(cfg: dict, log_fn=print) -> str:
 
     all_records.sort(
         key=lambda x: (
-            str(x.get("Data") or ""),
-            str(x.get("Ora") or ""),
+            str(_parse_date_only(x.get("Data")) or ""),
+            str(_parse_time_only(x.get("Ora")) or ""),
             str(x.get("Tipo") or ""),
         )
     )
@@ -302,7 +378,21 @@ def run_merge(cfg: dict, log_fn=print) -> str:
     for idx, rec in enumerate(all_records):
         r_curr = output_start_row + idx
         for field, c_idx in out_col_map.items():
-            ws_out.cell(row=r_curr, column=c_idx).value = rec.get(field)
+            cell = ws_out.cell(row=r_curr, column=c_idx)
+            raw_val = rec.get(field)
+
+            if field == "Data":
+                parsed_date = _parse_date_only(raw_val)
+                cell.value = parsed_date
+                if isinstance(parsed_date, date) and not isinstance(parsed_date, datetime):
+                    cell.number_format = "DD/MM/YYYY"
+            elif field == "Ora":
+                parsed_time = _parse_time_only(raw_val)
+                cell.value = parsed_time
+                if isinstance(parsed_time, time):
+                    cell.number_format = "HH:MM"
+            else:
+                cell.value = raw_val
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb_out.save(output_path)
